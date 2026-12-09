@@ -48,7 +48,8 @@
   .slot select{padding:6px 8px;font-size:13px;flex:1 1 100%;width:100%}
   .preview-top{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline;margin-bottom:10px}
   .preview-top h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0}
-  #net{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px}
+  #net{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+  #net .preview-page{background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px;min-width:0}
   #net svg{display:block;width:100%;height:auto}
   .legend{display:flex;gap:16px;color:var(--muted);font-size:12px;flex-wrap:wrap;margin-top:10px}
   .sw{display:inline-block;width:24px;border-top:2px solid #111;vertical-align:middle;margin-right:6px}
@@ -156,7 +157,7 @@
         <li>In the print dialog set <b>Scale</b> to <b>100%</b> (or "Actual size") and turn off <b>Fit to page</b>.</li>
         <li>On page 1 check the scale bar at the bottom measures exactly the length printed next to it.</li>
         <li>Cut along the solid lines. Fold along the dashed lines.</li>
-        <li>Each page overlaps the next by 12 mm. Line up the panel edges in the overlap strip, then tape from the inside.</li>
+        <li>Pages keep panels whole. Match the row and column labels, align adjoining cut edges, then tape or glue the join from the inside.</li>
         <li>Glue the tab on the back panel to the inside of the left side panel to close the box.</li>
       </ol>
     </div>
@@ -330,10 +331,33 @@
   function plan(){
     const g = geom(), ps = paperSize();
     const pw = ps.w - 2*MARGIN, ph = ps.h - 2*MARGIN;
-    const sx = pw - OVERLAP, sy = ph - OVERLAP;
-    const cols = g.netW <= pw ? 1 : Math.ceil((g.netW - pw) / sx) + 1;
-    const rows = g.netH <= ph ? 1 : Math.ceil((g.netH - ph) / sy) + 1;
-    return {g, ps, pw, ph, sx, sy, cols, rows};
+    // Keep each printed panel intact. Split the net only at panel boundaries,
+    // choosing the largest span that fits on the paper in each direction.
+    const xs = [0, g.d, g.d+g.w, g.d+g.w+g.d, 2*g.d+2*g.w, g.netW];
+    const ys = [0, g.Y, g.Yf, g.Yb, g.Ye, g.netH];
+    function spans(edges, limit){
+      const out = [];
+      let start = 0;
+      while (start < edges.length-1){
+        let end = start+1;
+        while (end+1 < edges.length && edges[end+1]-edges[start] <= limit) end++;
+        out.push({from:edges[start], to:edges[end]});
+        start = end;
+      }
+      return out;
+    }
+    const columns = spans(xs, pw), rowBands = spans(ys, ph);
+    const cols = columns.length, rows = rowBands.length;
+    const R = rects(g), pages = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++){
+      const col = columns[c], band = rowBands[r];
+      const hasPanel = Object.values(R).some(panel => {
+        const cx = panel.x + panel.w/2, cy = panel.y + panel.h/2;
+        return cx >= col.from && cx < col.to && cy >= band.from && cy < band.to;
+      });
+      if (hasPanel) pages.push({r, c});
+    }
+    return {g, ps, pw, ph, sx:0, sy:0, cols, rows, columns, rowBands, pages};
   }
 
   function fitToOnePage(){
@@ -355,17 +379,24 @@
 
   function pageSVG(P, r, c, n, total){
     const pid = `pg${n}`;
-    const x0 = c * P.sx, y0 = r * P.sy;
-    // single-sheet layouts are centred on the page
-    const ox = P.cols === 1 ? (P.pw - P.g.netW) / 2 : 0;
-    const oy = P.rows === 1 ? (P.ph - P.g.netH) / 2 : 0;
+    const col = P.columns[c], band = P.rowBands[r];
+    const x0 = col.from, y0 = band.from;
+    // Centre each complete section on its sheet.
+    const ox = (P.pw - (col.to-col.from)) / 2;
+    const oy = (P.ph - (band.to-band.from)) / 2;
     const tx = MARGIN + ox - x0, ty = MARGIN + oy - y0;
     const bar = U().bar, y = P.ps.h - 4;
+    const joinLabels = [];
+    if (c > 0) joinLabels.push(`<text x="${MARGIN+2}" y="${MARGIN+oy+(band.to-band.from)/2}" font-size="3" font-family="Arial,sans-serif" fill="#555">GLUE JOIN C${c} / R${r+1}</text>`);
+    if (c < P.cols-1) joinLabels.push(`<text x="${P.ps.w-MARGIN-28}" y="${MARGIN+oy+(band.to-band.from)/2}" font-size="3" font-family="Arial,sans-serif" fill="#555">GLUE JOIN C${c+1} / R${r+1}</text>`);
+    if (r > 0) joinLabels.push(`<text x="${MARGIN+ox+(col.to-col.from)/2}" y="${MARGIN+2}" font-size="3" font-family="Arial,sans-serif" fill="#555">GLUE JOIN R${r} / C${c+1}</text>`);
+    if (r < P.rows-1) joinLabels.push(`<text x="${MARGIN+ox+(col.to-col.from)/2}" y="${P.ps.h-MARGIN-2}" font-size="3" font-family="Arial,sans-serif" fill="#555">GLUE JOIN R${r+1} / C${c+1}</text>`);
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${P.ps.w}mm" height="${P.ps.h}mm" viewBox="0 0 ${P.ps.w} ${P.ps.h}">
 <defs><clipPath id="${pid}-area"><rect x="${MARGIN}" y="${MARGIN}" width="${P.pw}" height="${P.ph}"/></clipPath></defs>
 <rect width="${P.ps.w}" height="${P.ps.h}" fill="#ffffff"/>
 <g clip-path="url(#${pid}-area)"><g transform="translate(${tx} ${ty})">${netSVG(pid)}</g></g>
-<text x="${MARGIN}" y="${MARGIN - 3}" font-size="3" font-family="Arial,sans-serif" fill="#555">Funko box · page ${n} of ${total} (row ${r+1}, column ${c+1}) · overlap ${OVERLAP} mm</text>
+${joinLabels.join("")}
+<text x="${MARGIN}" y="${MARGIN - 3}" font-size="3" font-family="Arial,sans-serif" fill="#555">Funko box · page ${n} of ${total} (row ${r+1}, column ${c+1}) · join matching edges with glue tabs</text>
 <g stroke="#000" stroke-width="0.3"><line x1="${MARGIN}" y1="${y}" x2="${MARGIN + bar}" y2="${y}"/><line x1="${MARGIN}" y1="${y-1.5}" x2="${MARGIN}" y2="${y+1.5}"/><line x1="${MARGIN + bar}" y1="${y-1.5}" x2="${MARGIN + bar}" y2="${y+1.5}"/></g>
 <text x="${MARGIN + bar + 2}" y="${y + 1}" font-size="3" font-family="Arial,sans-serif" fill="#000">Scale check: ${U().barLabel}</text>
 </svg>`;
@@ -493,13 +524,18 @@
 
   // ---------- Rendering ----------
   function renderPreview(){
-    const g = geom(), pad = 8;
-    $("net").innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-pad} ${-pad} ${g.netW + 2*pad} ${g.netH + 2*pad}">${netSVG("pv")}</svg>`;
+    const P = plan(), total = P.pages.length;
+    let n = 0, pages = "";
+    for (const {r, c} of P.pages){
+      n++;
+      pages += `<div class="preview-page">${pageSVG(P, r, c, n, total)}</div>`;
+    }
+    $("net").innerHTML = pages;
   }
 
   function renderInfo(){
     const P = plan();
-    const pages = P.cols * P.rows;
+    const pages = P.pages.length;
     $("info").textContent =
       `Box net ${fmtNum(P.g.netW)} × ${fmtNum(P.g.netH)} ${U().unit} · ` +
       `${pages} ${PAPERS[state.paper].name} page${pages > 1 ? "s" : ""} (${P.cols} across × ${P.rows} down)`;
@@ -514,13 +550,11 @@
   // ---------- Printing ----------
   function printNet(){
     const P = plan();
-    const total = P.cols * P.rows;
+    const total = P.pages.length;
     let n = 0, html = "";
-    for (let r = 0; r < P.rows; r++){
-      for (let c = 0; c < P.cols; c++){
-        n++;
-        html += `<div class="pg" style="width:${P.ps.w}mm;height:${P.ps.h}mm">${pageSVG(P, r, c, n, total)}</div>`;
-      }
+    for (const {r, c} of P.pages){
+      n++;
+      html += `<div class="pg" style="width:${P.ps.w}mm;height:${P.ps.h}mm">${pageSVG(P, r, c, n, total)}</div>`;
     }
     let st = $("pagecss");
     if (!st){ st = document.createElement("style"); st.id = "pagecss"; document.head.appendChild(st); }
@@ -561,21 +595,19 @@
       return;
     }
     const P = plan();
-    const total = P.cols * P.rows;
+    const total = P.pages.length;
     const orientation = P.ps.w > P.ps.h ? "landscape" : "portrait";
     const pdf = new jspdfLib.jsPDF({unit: "mm", format: [P.ps.w, P.ps.h], orientation, compress: true});
     btn.disabled = true;
     try {
       let n = 0;
-      for (let r = 0; r < P.rows; r++){
-        for (let c = 0; c < P.cols; c++){
-          n++;
-          msg.textContent = `Creating PDF… page ${n} of ${total}`;
-          const svg = pageSVG(P, r, c, n, total);
-          const png = await svgToPngDataURL(svg, P.ps.w, P.ps.h);
-          if (n > 1) pdf.addPage([P.ps.w, P.ps.h], orientation);
-          pdf.addImage(png, "JPEG", 0, 0, P.ps.w, P.ps.h, undefined, "FAST");
-        }
+      for (const {r, c} of P.pages){
+        n++;
+        msg.textContent = `Creating PDF… page ${n} of ${total}`;
+        const svg = pageSVG(P, r, c, n, total);
+        const png = await svgToPngDataURL(svg, P.ps.w, P.ps.h);
+        if (n > 1) pdf.addPage([P.ps.w, P.ps.h], orientation);
+        pdf.addImage(png, "JPEG", 0, 0, P.ps.w, P.ps.h, undefined, "FAST");
       }
       pdf.save(`funko-box-net-${state.unit}.pdf`);
       msg.textContent = `Saved ${total} page${total > 1 ? "s" : ""} at actual size. Print at 100% scale.`;
